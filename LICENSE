@@ -1,0 +1,26 @@
+Mugen VTT Distribution License
+Copyright (c) 2026 Mugen VTT. All rights reserved.
+
+1. Permitted Use
+   You are granted a non-exclusive, revocable, non-transferable license to
+   download, install, and run the distributed Mugen VTT container images and
+   deployment configuration files in this repository for personal, private,
+   and non-commercial tabletop gaming (self-hosted on your own hardware or
+   private server).
+
+2. Restrictions
+   Except as expressly permitted by applicable law, you may not:
+   - Redistribute, resell, sublicense, or offer Mugen VTT as a commercial
+     hosted service (SaaS) without prior written permission.
+   - Reverse engineer, decompile, or disassemble the compiled binaries
+     contained in the distributed container images.
+
+3. Third-Party Components
+   The container images bundle open-source runtime dependencies (such as
+   Nginx, libvips, PostgreSQL, RabbitMQ, and Go/Flutter runtime libraries)
+   which remain governed by their respective open-source licenses.
+
+4. Warranty Disclaimer
+   THIS SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
+   OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+   FITNESS FOR A PARTICULAR PURPOSE, AND NONINFRINGEMENT.

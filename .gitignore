@@ -1,0 +1,16 @@
+# Local secrets & configuration (NEVER commit .env)
+.env
+.env.local
+.env.*.local
+
+# Optional local MCP file-exchange folder & backups
+exchange/
+backups/
+*.tar.zst
+*.zip
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+*.swp
+*.swo

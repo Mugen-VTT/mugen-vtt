@@ -1,0 +1,336 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:?POSTGRES_USER is required}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+      POSTGRES_DB: ${POSTGRES_DB:-vtt}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-vtt} -d ${POSTGRES_DB:-vtt}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - vtt-net
+
+  rabbitmq:
+    image: rabbitmq:3.13-management-alpine
+    hostname: rabbitmq
+    restart: unless-stopped
+    environment:
+      RABBITMQ_NODENAME: rabbit@rabbitmq
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER:?RABBITMQ_USER is required}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:?RABBITMQ_PASSWORD is required}
+    volumes:
+      - rabbitmq-data:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - vtt-net
+
+  vtt-server-go:
+    image: ${VTT_IMAGE_REGISTRY:-ghcr.io/mugen-vtt}/mugen-vtt-server${VTT_IMAGE_SUFFIX:-}:${VTT_VERSION:-1.0.0}
+    restart: unless-stopped
+    ports:
+      - "${VTT_SERVER_PORT:-8080}:8080"
+    environment:
+      SERVER_ADDR: ":8080"
+      DATABASE_URL: "postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-vtt}?sslmode=disable"
+      JWT_SIGNING_SECRET: ${JWT_SIGNING_SECRET:?JWT_SIGNING_SECRET (min 32 bytes) is required}
+      JWT_TTL_HOURS: ${JWT_TTL_HOURS:-24}
+      STORAGE_DRIVER: ${STORAGE_DRIVER:-local}
+      STORAGE_LOCAL_ROOT: "/var/lib/vtt/storage"
+      UPLOAD_STAGING_DIR: "/var/lib/vtt/uploads"
+      IMPORT_WORK_DIR: "/var/lib/vtt/imports"
+      MAX_UPLOAD_BYTES: ${MAX_UPLOAD_BYTES:-1073741824}
+      MAX_ARCHIVE_BYTES: ${MAX_ARCHIVE_BYTES:-10737418240}
+      WS_MAX_FRAME_BYTES: ${WS_MAX_FRAME_BYTES:-1048576}
+      WS_SEND_QUEUE_SIZE: ${WS_SEND_QUEUE_SIZE:-128}
+      TILE_PRESIGN_TTL_SEC: ${TILE_PRESIGN_TTL_SEC:-900}
+      BROKER_DRIVER: ${BROKER_DRIVER:-rabbitmq}
+      BROKER_RABBITMQ_URL: "amqp://${RABBITMQ_USER}:${RABBITMQ_PASSWORD}@rabbitmq:5672/"
+      APP_VERSION: ${APP_VERSION:-1.0.0}
+      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-*}
+      VTT_PUBLIC_HOST: ${VTT_PUBLIC_HOST:-}
+      TUNNEL_PROVIDER: ${TUNNEL_PROVIDER:-none}
+      TUNNEL_AGENT_CONTROL_URL: ${TUNNEL_AGENT_CONTROL_URL:-http://vtt-tunnel-agent:8095}
+      TUNNEL_AUTO_LIVE: ${TUNNEL_AUTO_LIVE:-false}
+      CLOUDFLARE_PUBLIC_URL: ${CLOUDFLARE_PUBLIC_URL:-}
+      CLOUDFLARE_METRICS_URL: ${CLOUDFLARE_METRICS_URL:-http://vtt-tunnel-cloudflare:2000}
+      TS_PUBLIC_URL: ${TS_PUBLIC_URL:-}
+      NGROK_PUBLIC_URL: ${NGROK_PUBLIC_URL:-}
+      NGROK_DOMAIN: ${NGROK_DOMAIN:-}
+      NGROK_API_URL: ${NGROK_API_URL:-http://vtt-tunnel-ngrok:4040/api/tunnels}
+      ZROK_PUBLIC_URL: ${ZROK_PUBLIC_URL:-}
+      ZROK_UNIQUE_NAME: ${ZROK_UNIQUE_NAME:-}
+      ZROK_URL_FILE: ${ZROK_URL_FILE:-/var/lib/vtt/zrok/public_url}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    volumes:
+      - vtt-storage:/var/lib/vtt/storage
+      - vtt-server-tmp:/var/lib/vtt/uploads
+      - vtt-server-imports:/var/lib/vtt/imports
+      - zrok-state:/var/lib/vtt/zrok:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/healthz"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+    networks:
+      - vtt-net
+
+  vtt-tiler-worker-go:
+    image: ${VTT_IMAGE_REGISTRY:-ghcr.io/mugen-vtt}/mugen-vtt-tiler${VTT_IMAGE_SUFFIX:-}:${VTT_VERSION:-1.0.0}
+    restart: unless-stopped
+    # Least-privilege isolation: ZERO PostgreSQL credentials or DB network dependency
+    environment:
+      TILER_HEALTH_ADDR: ":8081"
+      TILER_WORK_DIR: "/var/lib/vtt/work"
+      TILER_JOB_TIMEOUT_SEC: ${TILER_JOB_TIMEOUT_SEC:-900}
+      TILER_PREFETCH: ${TILER_PREFETCH:-1}
+      TILER_MAX_FILE_BYTES: ${TILER_MAX_FILE_BYTES:-1073741824}
+      TILER_MAX_PIXEL_DIM: ${TILER_MAX_PIXEL_DIM:-100000}
+      TILER_MAX_TOTAL_PIXELS: ${TILER_MAX_TOTAL_PIXELS:-2500000000}
+      TILER_PROBE_TIMEOUT_SEC: ${TILER_PROBE_TIMEOUT_SEC:-15}
+      TILER_UPLOAD_CONCURRENCY: ${TILER_UPLOAD_CONCURRENCY:-6}
+      VIPS_CONCURRENCY: ${VIPS_CONCURRENCY:-2}
+      STORAGE_DRIVER: ${STORAGE_DRIVER:-local}
+      STORAGE_LOCAL_ROOT: "/var/lib/vtt/storage"
+      BROKER_DRIVER: ${BROKER_DRIVER:-rabbitmq}
+      BROKER_RABBITMQ_URL: "amqp://${RABBITMQ_USER}:${RABBITMQ_PASSWORD}@rabbitmq:5672/"
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    volumes:
+      - vtt-storage:/var/lib/vtt/storage
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8081/healthz"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+    networks:
+      - vtt-net
+
+  vtt-client-flutter:
+    image: ${VTT_IMAGE_REGISTRY:-ghcr.io/mugen-vtt}/mugen-vtt-web${VTT_IMAGE_SUFFIX:-}:${VTT_VERSION:-1.0.0}
+    restart: unless-stopped
+    ports:
+      - "${VTT_WEB_PORT:-8088}:8080"
+    depends_on:
+      vtt-server-go:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/healthz >/dev/null 2>&1 || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+    networks:
+      - vtt-net
+
+  # MCP server for LLM agents (Antigravity / Claude Desktop / Cursor):
+  # - Streamable HTTP (default in Docker, started automatically with `docker compose up -d`)
+  # - On-demand stdio: docker compose run --rm -i -e MCP_TRANSPORT=stdio vtt-mcp-server-go
+  vtt-mcp-server-go:
+    image: ${VTT_IMAGE_REGISTRY:-ghcr.io/mugen-vtt}/mugen-vtt-mcp${VTT_IMAGE_SUFFIX:-}:${VTT_VERSION:-1.0.0}
+    restart: unless-stopped
+    stdin_open: true
+    ports:
+      - "${VTT_MCP_PORT:-8090}:8090"
+    # Least-privilege isolation: REST/WS client of vtt-server-go (zero DB/broker credentials)
+    environment:
+      VTT_SERVER_URL: "http://vtt-server-go:8080"
+      MCP_TRANSPORT: ${VTT_MCP_TRANSPORT:-http}
+      MCP_HTTP_ADDR: ":8090"
+      VTT_API_KEY: ${VTT_MCP_API_KEY:-}
+      VTT_CAMPAIGN_ID: ${VTT_MCP_CAMPAIGN_ID:-}
+      VTT_GM_PASSCODE: ${VTT_MCP_GM_PASSCODE:-}
+      VTT_ACCESS_TOKEN: ${VTT_MCP_ACCESS_TOKEN:-}
+      VTT_DEFAULT_SCENE_ID: ${VTT_MCP_DEFAULT_SCENE_ID:-}
+      VTT_ENABLE_PRESENCE: ${VTT_MCP_ENABLE_PRESENCE:-true}
+      VTT_ENABLE_ACTIVITY_PINGS: ${VTT_MCP_ENABLE_ACTIVITY_PINGS:-true}
+      VTT_MCP_HOST_EXCHANGE_DIR: ${VTT_MCP_EXCHANGE_DIR:-./mcp-exchange}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    volumes:
+      - ${VTT_MCP_EXCHANGE_DIR:-./mcp-exchange}:/exchange
+    depends_on:
+      vtt-server-go:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8090/healthz >/dev/null || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+    networks:
+      - vtt-net
+
+  # Optional Mugen Relay home tunnel agent sidecar:
+  # TUNNEL_PROVIDER=mugen_relay docker compose --profile tunnel-relay up -d
+  vtt-tunnel-agent:
+    image: ${VTT_IMAGE_REGISTRY:-ghcr.io/mugen-vtt}/mugen-vtt-relay${VTT_IMAGE_SUFFIX:-}:${VTT_VERSION:-1.0.0}
+    profiles: ["tunnel-relay"]
+    restart: unless-stopped
+    # Least-privilege isolation: ZERO PostgreSQL, RabbitMQ, or JWT credentials; ZERO host ports
+    environment:
+      TUNNEL_MODE: "agent"
+      RELAY_URL: ${RELAY_URL:-}
+      RELAY_TUNNEL_SECRET: ${RELAY_TUNNEL_SECRET:-}
+      RELAY_SLUG: ${RELAY_SLUG:-}
+      RELAY_PUBLIC_URL: ${RELAY_PUBLIC_URL:-}
+      TARGET_URL: "http://vtt-client-flutter:8080"
+      AGENT_CONTROL_ADDR: ":8095"
+      TUNNEL_AUTO_LIVE: ${TUNNEL_AUTO_LIVE:-false}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    depends_on:
+      vtt-client-flutter:
+        condition: service_healthy
+    networks:
+      - vtt-net
+
+  # Optional Cloudflare Tunnel sidecar (Quick Tunnel when CLOUDFLARE_TUNNEL_TOKEN is empty, Named Tunnel when set):
+  # TUNNEL_PROVIDER=cloudflared docker compose --profile tunnel-cloudflare up -d
+  vtt-tunnel-cloudflare:
+    image: cloudflare/cloudflared:latest
+    profiles: ["tunnel-cloudflare"]
+    restart: unless-stopped
+    # Least-privilege isolation: ZERO PostgreSQL, RabbitMQ, or JWT credentials; ZERO host ports
+    command: tunnel --no-autoupdate --metrics 0.0.0.0:2000 ${CLOUDFLARE_TUNNEL_TOKEN:+run --token }${CLOUDFLARE_TUNNEL_TOKEN:---url http://vtt-client-flutter:8081}
+    depends_on:
+      vtt-client-flutter:
+        condition: service_healthy
+    networks:
+      - vtt-net
+
+  # Optional Tailscale sidecar (Funnel public HTTPS when TS_FUNNEL=true, Private Tailnet Serve when false):
+  # TUNNEL_PROVIDER=tailscale docker compose --profile tunnel-tailscale up -d
+  vtt-tunnel-tailscale:
+    image: tailscale/tailscale:stable
+    profiles: ["tunnel-tailscale"]
+    restart: unless-stopped
+    hostname: ${TS_HOSTNAME:-mugen-vtt}
+    # Least-privilege isolation: ZERO PostgreSQL, RabbitMQ, or JWT credentials; ZERO host ports
+    environment:
+      TS_AUTHKEY: ${TS_AUTHKEY:-}
+      TS_HOSTNAME: ${TS_HOSTNAME:-mugen-vtt}
+      TS_STATE_DIR: /var/lib/tailscale
+      TS_USERSPACE: "true"
+      TS_FUNNEL: ${TS_FUNNEL:-true}
+      TS_SERVE_CONFIG: /tmp/tailscale-serve.json
+    entrypoint:
+      - /bin/sh
+      - -c
+      - >-
+        printf '{"TCP":{"443":{"HTTPS":true}},"Web":{"$${TS_CERT_DOMAIN}:443":{"Handlers":{"/":{"Proxy":"http://vtt-client-flutter:8081"}}}},"AllowFunnel":{"$${TS_CERT_DOMAIN}:443":%s}}\n' "$${TS_FUNNEL:-true}" > /tmp/tailscale-serve.json
+        && exec /usr/local/bin/containerboot
+    volumes:
+      - tailscale-state:/var/lib/tailscale
+    depends_on:
+      vtt-client-flutter:
+        condition: service_healthy
+    networks:
+      - vtt-net
+
+  # Optional ngrok Tunnel sidecar (static free domain when NGROK_DOMAIN is set, ephemeral URL when blank):
+  # TUNNEL_PROVIDER=ngrok docker compose --profile tunnel-ngrok up -d
+  vtt-tunnel-ngrok:
+    image: ngrok/ngrok:latest
+    profiles: ["tunnel-ngrok"]
+    restart: unless-stopped
+    # Least-privilege isolation: ZERO PostgreSQL, RabbitMQ, or JWT credentials; ZERO host ports
+    environment:
+      NGROK_AUTHTOKEN: ${NGROK_AUTHTOKEN:-}
+    command: http ${NGROK_DOMAIN:+--url=}${NGROK_DOMAIN:-} http://vtt-client-flutter:8081
+    depends_on:
+      vtt-client-flutter:
+        condition: service_healthy
+    networks:
+      - vtt-net
+
+  # Optional zrok Tunnel sidecar (reserved share when ZROK_UNIQUE_NAME is set, ephemeral share when blank):
+  # TUNNEL_PROVIDER=zrok docker compose --profile tunnel-zrok up -d
+  vtt-tunnel-zrok:
+    image: openziti/zrok:latest
+    profiles: ["tunnel-zrok"]
+    restart: unless-stopped
+    # Least-privilege isolation: ZERO PostgreSQL, RabbitMQ, or JWT credentials; ZERO host ports
+    environment:
+      HOME: /mnt
+      ZROK_ENABLE_TOKEN: ${ZROK_ENABLE_TOKEN:-}
+      ZROK_UNIQUE_NAME: ${ZROK_UNIQUE_NAME:-}
+      ZROK_API_ENDPOINT: ${ZROK_API_ENDPOINT:-https://api-v1.zrok.io}
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        set -eu
+        mkdir -p /mnt/.zrok
+        rm -f /mnt/.zrok/public_url
+        if [ ! -f /mnt/.zrok/environment.json ]; then
+          zrok enable --headless "$$ZROK_ENABLE_TOKEN"
+        fi
+        if [ -n "$$ZROK_UNIQUE_NAME" ]; then
+          zrok reserve public --unique-name "$$ZROK_UNIQUE_NAME" http://vtt-client-flutter:8081 || true
+          set -- zrok share reserved --headless "$$ZROK_UNIQUE_NAME"
+        else
+          set -- zrok share public --headless http://vtt-client-flutter:8081
+        fi
+        "$$@" 2>&1 | while IFS= read -r line; do
+          printf '%s\n' "$$line"
+          case "$$line" in
+            *https://*.share.zrok.io*)
+              url=$$(printf '%s\n' "$$line" | sed -n 's/.*\(https:\/\/[A-Za-z0-9._-]*\.share\.zrok\.io\).*/\1/p')
+              if [ -n "$$url" ]; then
+                printf '%s\n' "$$url" > /mnt/.zrok/public_url
+              fi
+              ;;
+          esac
+        done
+    volumes:
+      - zrok-state:/mnt/.zrok
+    depends_on:
+      vtt-client-flutter:
+        condition: service_healthy
+    networks:
+      - vtt-net
+
+  # Optional S3-compatible object store for S3/R2 adapter mode:
+  # docker compose --profile s3 up -d
+  minio:
+    image: minio/minio:RELEASE.2025-02-07T23-21-09Z
+    profiles: ["s3"]
+    restart: unless-stopped
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:?MINIO_ROOT_USER is required when using s3 profile}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?MINIO_ROOT_PASSWORD is required when using s3 profile}
+    ports:
+      - "${MINIO_API_PORT:-9000}:9000"
+      - "${MINIO_CONSOLE_PORT:-9001}:9001"
+    volumes:
+      - minio-data:/data
+    networks:
+      - vtt-net
+
+networks:
+  vtt-net:
+    driver: bridge
+
+volumes:
+  postgres-data:
+  rabbitmq-data:
+  vtt-storage:
+  vtt-server-tmp:
+  vtt-server-imports:
+  minio-data:
+  tailscale-state:
+  zrok-state:
